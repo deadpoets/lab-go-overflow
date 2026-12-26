@@ -119,8 +119,24 @@ jobs:
           # which hides every runtime result after them. They do not touch
           # exception dispatch, so they are skipped here.
           ..\bin\go.exe test -short -count=1 -skip '^TestGdb' runtime
+      - name: emulated amd64 and 386 on arm64
+        # only=emu: the pure-Go exception tests as x64 and x86 binaries
+        # under emulation on Windows on ARM, where InitializeContext may
+        # answer differently and a startup throw would kill every program.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only == 'emu' && matrix.os == 'windows-11-arm' }}
+        run: |
+          cd go/src
+          $env:CGO_ENABLED = '0'
+          $fail = 0
+          foreach ($a in 'amd64','386') {
+            $env:GOARCH = $a
+            "== GOARCH=$a"
+            ..\bin\go.exe test -count=1 -v -run 'TestExceptionStackReserve|TestExceptionAfterStackGrowShrink|TestExceptionReserveSurvivesShrink|TestZeroDivisionException' runtime
+            if ($LASTEXITCODE -ne 0) { $fail = 1 }
+          }
+          exit $fail
       - name: isolated test loop
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != '' && inputs.only != 'gdbdirect' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != '' && inputs.only != 'gdbdirect' && inputs.only != 'emu' }}
         env:
           ONLY: ${{ inputs.only }}
           LOOPS: ${{ inputs.loops }}
