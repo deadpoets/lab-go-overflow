@@ -133,6 +133,12 @@ jobs:
             "== GOARCH=$a"
             ..\bin\go.exe test -count=1 -v -run 'TestExceptionStackReserve|TestExceptionAfterStackGrowShrink|TestExceptionReserveSurvivesShrink|TestZeroDivisionException' runtime
             if ($LASTEXITCODE -ne 0) { $fail = 1 }
+            Push-Location ..\..\emuprobe
+            ..\go\bin\go.exe build -o emuprobe-$a.exe .
+            & .\emuprobe-$a.exe
+            "emuprobe $a exit=$('{0:x}' -f $LASTEXITCODE)"
+            if ($LASTEXITCODE -ne 0) { $fail = 1 }
+            Pop-Location
           }
           exit $fail
       - name: isolated test loop
