@@ -1,4 +1,4 @@
-From ced133727e92268c72602cb4e545d5d8abf4f183 Mon Sep 17 00:00:00 2001
+From 95a6c9160a11fdb5489873b5f0e047ea0b264d23 Mon Sep 17 00:00:00 2001
 From: Chris Fink <chris@cxjxf.com>
 Date: Mon, 7 Sep 2026 07:44:09 -0400
 Subject: [PATCH] runtime: size the Windows exception stack reserve from the
@@ -8,13 +8,14 @@ Windows dispatches an exception on the faulting goroutine's stack: the
 kernel pushes an EXCEPTION_RECORD and a CONTEXT below SP, and ntdll and
 sigtramp run there until sigtrampgo switches to g0. stackSystem reserves
 4 KiB for this. But the CONTEXT holds the extended CPU state the OS
-enabled, about 1.7 KiB on most CPUs, 3.4 KiB with AVX-512 and 11.7 KiB
-with AMX. On AMX hosts the frame overruns the stack and corrupts the
+enabled: 1.6 KiB on most CPUs, 3.2 KiB with AVX-512 and 11.3 KiB with
+AMX. On AMX hosts the frame overruns the stack and corrupts the
 heap.
 
 Make stackSystem, stackGuard and fixedStack variables. On Windows,
 osinit sets stackSystem to the CONTEXT size InitializeContext reports
-plus 2 KiB for the rest of the dispatch, and never below the old 4 KiB.
+plus 2688 bytes for the rest of the dispatch, and never below the old
+4 KiB.
 Assembly can only read constants, so the code that sets up g0 reads
 stackGuardStatic, which has the old stackGuard value. The assembled code
 does not change.
@@ -305,7 +306,7 @@ index f44e24bbac..dce34342de 100644
 +	return gp.stack.hi - gp.stack.lo
 +}
 diff --git a/src/runtime/os_windows.go b/src/runtime/os_windows.go
-index 59ca989f1d..19124e8ab0 100644
+index 59ca989f1d..82e3c183f5 100644
 --- a/src/runtime/os_windows.go
 +++ b/src/runtime/os_windows.go
 @@ -39,6 +39,7 @@ const (
@@ -343,10 +344,10 @@ index 59ca989f1d..19124e8ab0 100644
 +// with the extended CPU state the OS enabled: under 2 KiB on most CPUs,
 +// over 11 KiB with AMX. See issue 81238.
 +func exceptionStackReserve() uintptr {
-+	// The EXCEPTION_RECORD, the kernel's alignment, and the frames below
-+	// the CONTEXT until sigtrampgo switches to g0. Before sigtramp these
-+	// measure up to 913 bytes on amd64, 1087 on arm64 and 309 on 386.
-+	const dispatchOverhead = 2048
++	// Everything in the dispatch but the CONTEXT, until sigtrampgo switches
++	// to g0. Windows Server 2016 uses the most, 2537 bytes on amd64. 2688
++	// still leaves fixedStack at 8 KiB with AVX-512 and 16 KiB with AMX.
++	const dispatchOverhead = 2688
 +
 +	n, errno := initializeContextSize(windows.CONTEXT_ALL | windows.CONTEXT_XSTATE)
 +	switch {
