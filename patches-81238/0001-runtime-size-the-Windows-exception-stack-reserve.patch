@@ -1,4 +1,4 @@
-From 95a6c9160a11fdb5489873b5f0e047ea0b264d23 Mon Sep 17 00:00:00 2001
+From 586c539eff0a3e37d55381b4766df28df32fecb3 Mon Sep 17 00:00:00 2001
 From: Chris Fink <chris@cxjxf.com>
 Date: Mon, 7 Sep 2026 07:44:09 -0400
 Subject: [PATCH] runtime: size the Windows exception stack reserve from the
@@ -14,8 +14,9 @@ heap.
 
 Make stackSystem, stackGuard and fixedStack variables. On Windows,
 osinit sets stackSystem to the CONTEXT size InitializeContext reports
-plus 2688 bytes for the rest of the dispatch, and never below the old
-4 KiB.
+plus 2 KiB for the rest of the dispatch, and never below the old 4 KiB.
+Windows before Server 2019 uses more for the rest of the dispatch, so
+there it adds 2688 bytes.
 Assembly can only read constants, so the code that sets up g0 reads
 stackGuardStatic, which has the old stackGuard value. The assembled code
 does not change.
@@ -41,7 +42,7 @@ Change-Id: I46051a7d94205f85193615c2e37a29d5c025f67a
  src/runtime/asm_riscv64.s                     |   2 +-
  src/runtime/asm_s390x.s                       |   2 +-
  src/runtime/export_windows_test.go            |  40 ++++
- src/runtime/os_windows.go                     |  44 ++++
+ src/runtime/os_windows.go                     |  50 +++++
  src/runtime/proc.go                           |   2 +-
  src/runtime/runtime1.go                       |   2 +-
  src/runtime/signal_windows_test.go            | 199 ++++++++++++++++++
@@ -51,7 +52,7 @@ Change-Id: I46051a7d94205f85193615c2e37a29d5c025f67a
  src/runtime/sys_windows_386.s                 |   2 +-
  src/runtime/sys_windows_amd64.s               |   2 +-
  src/runtime/traceallocfree.go                 |   2 +-
- 25 files changed, 368 insertions(+), 41 deletions(-)
+ 25 files changed, 374 insertions(+), 41 deletions(-)
 
 diff --git a/src/internal/runtime/syscall/windows/defs_windows.go b/src/internal/runtime/syscall/windows/defs_windows.go
 index 4d8ccac5d7..ddc236d2d1 100644
@@ -306,7 +307,7 @@ index f44e24bbac..dce34342de 100644
 +	return gp.stack.hi - gp.stack.lo
 +}
 diff --git a/src/runtime/os_windows.go b/src/runtime/os_windows.go
-index 59ca989f1d..82e3c183f5 100644
+index 59ca989f1d..33f6659901 100644
 --- a/src/runtime/os_windows.go
 +++ b/src/runtime/os_windows.go
 @@ -39,6 +39,7 @@ const (
@@ -334,7 +335,7 @@ index 59ca989f1d..82e3c183f5 100644
  
  	initHighResTimer()
  	timeBeginPeriodRetValue = osRelax(false)
-@@ -503,6 +507,46 @@ func osinit() {
+@@ -503,6 +507,52 @@ func osinit() {
  	stdcall(_SetProcessPriorityBoost, windows.CurrentProcess, 1)
  }
  
@@ -344,10 +345,16 @@ index 59ca989f1d..82e3c183f5 100644
 +// with the extended CPU state the OS enabled: under 2 KiB on most CPUs,
 +// over 11 KiB with AMX. See issue 81238.
 +func exceptionStackReserve() uintptr {
-+	// Everything in the dispatch but the CONTEXT, until sigtrampgo switches
-+	// to g0. Windows Server 2016 uses the most, 2537 bytes on amd64. 2688
-+	// still leaves fixedStack at 8 KiB with AVX-512 and 16 KiB with AMX.
-+	const dispatchOverhead = 2688
++	// The rest of the dispatch, until sigtrampgo switches to g0. Windows
++	// before 10.0.17763 (Server 2019) uses up to 2537 bytes, later
++	// versions about half that.
++	dispatchOverhead := uintptr(2048)
++	info := windows.OSVERSIONINFOW{}
++	info.OSVersionInfoSize = uint32(unsafe.Sizeof(info))
++	stdcall(_RtlGetVersion, uintptr(unsafe.Pointer(&info)))
++	if info.BuildNumber < 17763 {
++		dispatchOverhead = 2688
++	}
 +
 +	n, errno := initializeContextSize(windows.CONTEXT_ALL | windows.CONTEXT_XSTATE)
 +	switch {
@@ -360,7 +367,7 @@ index 59ca989f1d..82e3c183f5 100644
 +		// No extended state.
 +		n, errno = initializeContextSize(windows.CONTEXT_ALL)
 +	}
-+	if errno != 0 {
++	if errno != 0 || n == 0 {
 +		print("runtime: InitializeContext failed; errno=", errno, "\n")
 +		throw("InitializeContext failed")
 +	}
